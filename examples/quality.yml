@@ -15,8 +15,8 @@ permissions:
 concurrency:
   group: quality-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
-
 jobs:
   quality:
+    if: github.event.repository.visibility == 'public'
     name: CI
     uses: Haykes/engineering-ci/.github/workflows/quality.yml@REPLACE_WITH_REVIEWED_COMMIT_SHA

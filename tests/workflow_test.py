@@ -15,7 +15,16 @@ import plan
 ROOT = Path(__file__).resolve().parents[1]
 workflow = (ROOT / ".github/workflows/quality.yml").read_text()
 caller = (ROOT / "examples/quality.yml").read_text()
-for source in (workflow, caller):
+verification = (ROOT / ".github/workflows/verify.yml").read_text()
+for source in (workflow, caller, verification):
+    # Check every job, before runner selection, including the integration test.
+    jobs = re.split(r"^  [a-z]+:\n", source.split("\njobs:\n", 1)[1], flags=re.MULTILINE)[1:]
+    assert jobs
+    for job in jobs:
+        assert job.startswith("    if: github.event.repository.visibility == 'public'\n")
+    for runner in re.findall(r"^    runs-on: (.+)$", source, re.MULTILINE):
+        assert runner == "ubuntu-24.04"
+    assert not re.search(r"actions/(?:cache|upload-artifact)|package-manager-cache: true", source)
     assert "contents: read" in source
     assert not re.search(
         r"secrets:|secrets\.|pull_request_target|write-all|: write|self-hosted|\bdeploy\b", source
@@ -180,4 +189,4 @@ for branch, revision, valid in (
         assert "REPLACE_WITH" not in generated.stdout
     else:
         assert not generated.stdout
-print("OK · default branches, immutable pins and invalid caller input")
+print("OK · public visibility guards, standard runners, default branches, immutable pins and invalid input")
