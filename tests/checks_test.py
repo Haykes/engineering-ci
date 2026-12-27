@@ -184,6 +184,15 @@ def check_browser():
         assert "private" not in str(c.rows)
         expect([status])
     print("OK · Playwright empty, skipped, flaky, setup errors, nonzero exit and unexpected outcomes")
+    error = {
+        "location": {"file": "e2e/api.spec.js", "line": 7},
+        "message": "Expected: 200\nReceived: 404\nprivate response",
+    }
+    case = {"status": "unexpected", "results": [{"error": error}]}
+    report = {"suites": [{"suites": [{"specs": [{"tests": [case, case]}]}]}]}
+    assert c.browser_errors(report) == "e2e/api.spec.js L7 expected 200, received 404"
+    error["location"]["file"] = "../outside.spec.js"
+    assert not c.browser_errors(report)
 
 
 def check_docker():

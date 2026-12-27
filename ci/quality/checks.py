@@ -983,7 +983,36 @@ def playwright(d, calculator):
             f.write("module.exports = " + json.dumps(browser_config()))
         args.extend(["--config", str(config.resolve())])
     r = run(args, d, 300)
-    browser_result(r, d / "tests/e2e")
+    browser_result(r, d / ("e2e" if (d / "e2e").is_dir() else "tests/e2e"))
+
+
+def browser_errors(report):
+    """Report only tracked test locations and numeric HTTP assertions, never responses."""
+    suites = list(report.get("suites", []))
+    failures = set()
+    while suites and len(failures) < 8:
+        suite = suites.pop()
+        suites.extend(suite.get("suites", []))
+        for spec in suite.get("specs", []):
+            for test in spec.get("tests", []):
+                if test.get("status") != "unexpected":
+                    continue
+                for result in test.get("results", []):
+                    error = result.get("error") or {}
+                    location = error.get("location") or spec
+                    file = safe_path(location.get("file", ""))
+                    line = location.get("line")
+                    if not file or not re.fullmatch(r"[\w./-]+\.(?:spec|test)\.[jt]sx?", file):
+                        continue
+                    if type(line) is not int or not 1 <= line <= 100000:
+                        continue
+                    message = re.sub(r"\x1b\[[0-9;]*m", "", error.get("message", ""))
+                    codes = re.search(r"Expected:\s*([1-5]\d\d)\s+Received:\s*([1-5]\d\d)\b", message)
+                    detail = f"{file[-60:]} L{line}"
+                    if codes:
+                        detail += f" expected {codes[1]}, received {codes[2]}"
+                    failures.add(detail)
+    return ". ".join(sorted(failures)[:2])
 
 
 def browser_result(proc, source):
@@ -998,7 +1027,11 @@ def browser_result(proc, source):
         message += f" {flaky} flaky."
     if failed or proc.returncode or report.get("errors") or not (passed + flaky):
         status = "Failed"
-        if not failed:
+        if failed:
+            detail = browser_errors(report)
+            if detail:
+                message += " " + detail + "."
+        else:
             message += " Check setup, test discovery and focused tests such as test.only()."
     return record("Playwright", status, message, source)
 
