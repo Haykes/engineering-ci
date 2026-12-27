@@ -203,3 +203,30 @@ for branch, revision, valid in (
     else:
         assert not generated.stdout
 print("OK · public visibility guards, standard runners, default branches, immutable pins and invalid input")
+
+sources = {
+    Path(p)
+    for p in (
+        "src/Shared.php",
+        "backend/src/Shared.php",
+        "api/src/module/src/Extra.php",
+        "vendor/src/External.php",
+        "web/node_modules/src/Library.php",
+        "web/src/Page.tsx",
+    )
+}
+selected = advisory.select(sources, "maintainability")
+assert "maintainability" in plan.detect({Path("app/src/Input.php")}, "example/project", "a" * 40)["stages"]
+assert advisory.php_components({name: "oid" for name in selected}) == {
+    Path("."): {"src/Shared.php": "oid"},
+    Path("backend"): {"src/Shared.php": "oid"},
+    Path("api"): {"src/module/src/Extra.php": "oid"},
+}
+assert not advisory.select([Path("src.php"), Path("ci/src/Generated.php")], "maintainability")
+try:
+    advisory.php_components({f"app{i}/src/Test.php": "oid" for i in range(33)})
+except advisory.Incomplete:
+    pass
+else:
+    raise AssertionError("PHP component limit")
+print("OK · independent PHP source roots, nested paths, exclusions and component limits")
