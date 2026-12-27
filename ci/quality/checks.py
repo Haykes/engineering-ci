@@ -183,19 +183,70 @@ def previous(cfg):
     )
 
 
+# The owner reviewed these historical exercise findings. No source or build exclusions.
+# (repository, original commit, path, line) -> commit removing the hardcoded value.
+EXERCISE_REMOVALS = {
+    (
+        "Haykes/PWA_handball",
+        "209b7898af0e0bc6ed65edcbe4506dfea6a59338",
+        "frontend/src/index.tsx",
+        24,
+    ): "7be2e2455db1cffa6884723ace3c508fb7a3783d",
+    (
+        "Haykes/PWA_handball",
+        "db4a50b65ad32f6d990c562ef0d0dd5c42117ea0",
+        "frontend/src/App.tsx",
+        24,
+    ): "7be2e2455db1cffa6884723ace3c508fb7a3783d",
+    (
+        "Haykes/PWA_handball",
+        "c2eea5cdda51e7f38c5befb673d942baac401f94",
+        "backend/src/web-push.ts",
+        3,
+    ): "7be2e2455db1cffa6884723ace3c508fb7a3783d",
+    (
+        "Haykes/PWA_handball",
+        "c2eea5cdda51e7f38c5befb673d942baac401f94",
+        "backend/src/web-push.ts",
+        4,
+    ): "7be2e2455db1cffa6884723ace3c508fb7a3783d",
+    (
+        "Haykes/workshop2024",
+        "15a20b25e6c1aeefcf5d4a5ad790329c9a60cc32",
+        "workshop2024/.env",
+        19,
+    ): "507e48caffc5b3b59fc0cdc37c36d05d023efd19",
+    (
+        "Haykes/Workshop_2023",
+        "ca000a6a830fa37e417a93569686e1395389fd7d",
+        "Symfony/.env",
+        19,
+    ): "a1494235df6922dd720171e67b607bf8e17fb774",
+    (
+        "Haykes/Calculator-test",
+        "27dc2d820d72cc6c7ce4600fffa2bd24bf1979e7",
+        ".env.dev",
+        3,
+    ): "757ccd1a6fc664a4ad11ad3f5b9ef376a1db3c57",
+}
+
+
 def reviewed_exercise_key(item):
-    """Match only the removed Symfony exercise key in this repository's history."""
-    added = "27dc2d820d72cc6c7ce4600fffa2bd24bf1979e7"
-    removed = "757ccd1a6fc664a4ad11ad3f5b9ef376a1db3c57"
-    return (
-        os.getenv("GITHUB_REPOSITORY") == "Haykes/Calculator-test"
-        and item.get("Fingerprint") == f"{added}:.env.dev:generic-api-key:3"
-        and item.get("Commit") == added
-        and item.get("File") == ".env.dev"
-        and item.get("RuleID") == "generic-api-key"
-        and item.get("StartLine") == item.get("EndLine") == 3
-        and run(["git", "merge-base", "--is-ancestor", removed, "HEAD"]).returncode == 0
-    )
+    """Return a removal revision only for a precise, historical Gitleaks finding."""
+    commit = item.get("Commit")
+    path = item.get("File")
+    line = item.get("StartLine")
+    if (
+        item.get("RuleID") != "generic-api-key"
+        or type(line) is not int
+        or line != item.get("EndLine")
+        or item.get("Fingerprint") != f"{commit}:{path}:generic-api-key:{line}"
+    ):
+        return None
+    removed = EXERCISE_REMOVALS.get((os.getenv("GITHUB_REPOSITORY"), commit, path, line))
+    if removed and run(["git", "merge-base", "--is-ancestor", removed, "HEAD"]).returncode == 0:
+        return removed
+    return None
 
 
 def seed_next_build(directory):
@@ -325,16 +376,23 @@ def leaks(folder=None, expected=None):
             )
         items = remaining
     if opts == "--all":
-        for index, item in enumerate(items):
-            if reviewed_exercise_key(item):
-                items.pop(index)
+        remaining = []
+        reviewed = set()
+        for item in items:
+            removed = reviewed_exercise_key(item)
+            if removed and item["Fingerprint"] not in reviewed:
+                reviewed.add(item["Fingerprint"])
                 record(
                     scan,
                     "Warning",
-                    "Reviewed exercise key in .env.dev L3 (27dc2d82), "
-                    "removed in 757ccd1a. Only this historical finding is accepted.",
+                    f"Reviewed exercise finding from {item['Commit'][:8]}, removed in {removed[:8]}. "
+                    "This historical match alone is accepted. Do not reuse the value.",
+                    item["File"],
+                    item["StartLine"],
                 )
-                break
+            else:
+                remaining.append(item)
+        items = remaining
     for item in items[:50]:
         rule = item["RuleID"]
         if not re.fullmatch("[a-z0-9-]{1,60}", rule):
