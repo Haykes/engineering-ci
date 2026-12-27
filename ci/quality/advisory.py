@@ -43,7 +43,7 @@ def select(paths, stage):
         if EXCLUDE.intersection(p.parts) or p.name.endswith((".min.css", ".min.js")):
             return False
         if stage == "maintainability":
-            return p.parts[0] == "src" and p.suffix == ".php"
+            return "src" in p.parts[:-1] and p.suffix == ".php"
         return p.suffix in (WEB if stage == "web" else LANGUAGES)
 
     return {p.as_posix() for p in paths if relevant(p)}
@@ -225,10 +225,21 @@ def php_report(api, binary, root, selected):
     return parse_php(json.loads(report.read_text()), root, selected)
 
 
-def php_review(api, binary, root, selected, base):
+def php_components(entries):
+    """Keep the first src directory, even for src/submodule/src files."""
+    groups = {}
+    for path, oid in entries.items():
+        parts = Path(path).parts
+        start = parts.index("src")
+        prefix = Path(*parts[:start])
+        groups.setdefault(prefix, {})[Path(*parts[start:]).as_posix()] = oid
+    if len(groups) > 32:
+        raise Incomplete("Too many PHP components. Split this analysis by component.")
+    return groups
+
+
+def php_review(api, binary, root, selected, base, old_root, original):
     head = php_report(api, binary, root, selected)
-    old_root = api.temp / "reference"
-    original = snapshot(api, base, "maintainability", old_root)
     if original == selected:
         reference = head[1]
     elif original:
@@ -413,12 +424,23 @@ def review(api, stage, config):
         return api.record(name, "Not applicable", "No matching tracked source files.")
     languages = []
     if stage == "maintainability":
-        details, findings = php_review(api, api.binary("phpcodearcheology.phar"), root, current, config["base"])
+        binary = api.binary("phpcodearcheology.phar")
+        old_root = api.temp / "reference"
+        base = config["base"]
+        previous = php_components(snapshot(api, base, stage, old_root))
+        findings = []
+        for prefix, selected in sorted(php_components(current).items()):
+            details, issues = php_review(
+                api, binary, root / prefix, selected, base, old_root / prefix, previous.get(prefix, {})
+            )
+            api.record(name, "Advisory", details, prefix / "src")
+            findings.extend((str(prefix / path), line, message) for path, line, message in issues)
     elif stage == "web":
         details, findings = web_review(api, api.binary("biome"), root, current)
     else:
         details, findings, languages = duplication_review(api, api.binary("jscpd"), root, current)
-    api.record(name, "Advisory", details)
+    if stage != "maintainability":
+        api.record(name, "Advisory", details)
     for label, message, path in languages:
         api.record(label, "Advisory", message, path)
     for path, line, message in findings[:50]:

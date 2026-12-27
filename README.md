@@ -29,7 +29,7 @@ The workflow selects stages from tracked files and manifests. Missing required r
 - **PHP** — Composer locks, Symfony configuration, Doctrine mappings, PHPUnit, PHP line coverage, PHPStan and PHP CS Fixer where applicable.
 - **Node.js** — npm locks, ESLint, TypeScript, Vitest, Playwright and distribution scans where configured. npm installation scripts are disabled.
 - **Flutter** — package resolution, dependency scanning, analysis, tests and web builds when detected.
-- **Advisory** — PhpCodeArcheology for PHP in root src/, Biome for web files and jscpd for language-level duplication and complexity.
+- **Advisory** — PhpCodeArcheology for each tracked PHP `src/` tree, including nested applications. Each component is compared with its own base revision. Biome checks web files and jscpd measures duplication and complexity by language.
 
 Review uncommon layouts, nested package workspaces and unsupported test frameworks before rollout. The inventory supports up to 32 manifests and expects separate npm or Composer locks. Projects with no recognized tests are identified in the report. Language detection alone does not establish test coverage.
 

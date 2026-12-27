@@ -81,7 +81,9 @@ def detect(paths, repository, base):
         "js": extensions & {".js", ".cjs", ".mjs"},
         "shell": ".sh" in extensions,
         "html": ".html" in extensions,
-        "maintainability": any(p.parts[0] == "src" and p.suffix == ".php" for p in files),
+        "maintainability": any(
+            "src" in p.parts[:-1] and "ci" not in p.parts and p.suffix == ".php" for p in files
+        ),
         "web": extensions & {".js", ".mjs", ".cjs", ".jsx", ".ts", ".cts", ".mts", ".tsx", ".css"},
         "duplicates": True,
     }
