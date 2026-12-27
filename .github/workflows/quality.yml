@@ -48,11 +48,11 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: python3 -IB ../policy/ci/quality/checks.py inventory
 
-      - name: Set up PHP 8.2 and Composer
+      - name: Set up PHP and Composer
         if: ${{ contains(steps.inventory.outputs.stages, '"php"') || contains(steps.inventory.outputs.stages, '"composer"') }}
         uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a
         with:
-          php-version: '8.2'
+          php-version: ${{ steps.inventory.outputs.php_version }}
           extensions: ctype, dom, fileinfo, intl, mbstring, pdo_mysql, pdo_pgsql, pdo_sqlite, simplexml, tokenizer, xml, xmlwriter, zip
           tools: composer:v2
           coverage: pcov

@@ -26,6 +26,7 @@ def detect(paths, repository, base):
     extensions = {path.suffix.lower() for path in files}
     docker = sorted(str(p) for p in files if p.name == "Dockerfile" or COMPOSE.fullmatch(p.name))
     components = []
+    php_version = "8.2"
     for path in sorted(files):
         if path.name not in {"composer.json", "package.json", "pubspec.yaml"}:
             continue
@@ -34,6 +35,10 @@ def detect(paths, repository, base):
         root = path.parent
         if path.name == "composer.json":
             manifest = load_manifest(path)
+            # Only emit supported constants. Never pass manifest text to a workflow input.
+            platform = manifest.get("config", {}).get("platform", {}).get("php")
+            if isinstance(platform, str) and re.fullmatch(r"8\.4(?:\.\d+)?", platform):
+                php_version = "8.4"
             deps = set(manifest.get("require", {})) | set(manifest.get("require-dev", {}))
             project = {
                 "kind": "php",
@@ -41,7 +46,9 @@ def detect(paths, repository, base):
                 "osvphp": True,
                 "symfony": root / "bin/console" in files and root / "symfony.lock" in files,
                 "phpunit": any(p.is_relative_to(root / "tests") and p.name.endswith("Test.php") for p in files),
-                "stan": "phpstan/phpstan" in deps or root / "phpstan.dist.neon" in files,
+                "stan": "phpstan/phpstan" in deps or any(
+                    root / name in files for name in ("phpstan.neon", "phpstan.neon.dist", "phpstan.dist.neon")
+                ),
                 "style": "friendsofphp/php-cs-fixer" in deps or root / ".php-cs-fixer.dist.php" in files,
             }
             if repository == PILOT and root == Path("."):
@@ -68,6 +75,8 @@ def detect(paths, repository, base):
                 "playwright": "@playwright/test" in deps,
                 "build": "build" in scripts,
                 "calculator": repository == PILOT and root == Path("."),
+                "serve_php": repository == "Haykes/Argentia" and root == Path(".")
+                and root / "public/index.php" in files and root / "composer.json" in files,
             }
         else:
             project = {"kind": "flutter", "flutter": True}
@@ -89,4 +98,4 @@ def detect(paths, repository, base):
     }
     stages.extend(key for key, enabled in options.items() if enabled)
     stages.extend(key for key in (*PHP, *NODE, "flutter") if any(p.get(key) for p in components))
-    return dict(base=base, projects=components, docker=docker, stages=stages)
+    return dict(base=base, projects=components, docker=docker, stages=stages, php_version=php_version)

@@ -886,7 +886,10 @@ def php(p, d, action, base):
         config = json.loads(manifest.read_text())
         plugins = config.get("config", {}).get("allow-plugins", {})
         allowed = {"php-http/discovery", "phpstan/extension-installer", "symfony/flex", "symfony/runtime"}
-        if not isinstance(plugins, dict) or any(v and k not in allowed for k, v in plugins.items()):
+        if plugins is not False and (
+            not isinstance(plugins, dict)
+            or any(type(v) is not bool or (v and k not in allowed) for k, v in plugins.items())
+        ):
             return record(
                 "Composer", "Failed", "Review the project plugin list against the shared policy.", manifest
             )
@@ -903,7 +906,8 @@ def php(p, d, action, base):
             "Composer install",
             execute,
             "Composer install",
-            ["composer", "install", "--no-scripts", "--no-progress", "--no-interaction", "--prefer-dist"],
+            ["composer", "install", *(["--no-plugins"] if plugins is False else []),
+             "--no-scripts", "--no-progress", "--no-interaction", "--prefer-dist"],
             d,
             d / "composer.lock",
             "Check the lockfile, PHP version and extensions.",
@@ -956,6 +960,7 @@ def php(p, d, action, base):
                 "php",
                 "vendor/bin/phpunit",
                 "--fail-on-empty-test-suite",
+                *(["--coverage-filter", "src"] if (d / "src").is_dir() else []),
                 "--coverage-clover",
                 str(report),
                 "--log-junit",
@@ -973,7 +978,6 @@ def php(p, d, action, base):
                 "php",
                 "vendor/bin/phpstan",
                 "analyse",
-                "--configuration=phpstan.dist.neon",
                 "--no-progress",
                 "--error-format=json",
             ],
@@ -1022,7 +1026,7 @@ def browser_config():
     }
 
 
-def playwright(d, calculator):
+def playwright(d, calculator, serve_php=False):
     tool = "node_modules/.bin/playwright"
     if not execute(
         "Chromium",
@@ -1040,7 +1044,38 @@ def playwright(d, calculator):
         with config.open("x") as f:
             f.write("module.exports = " + json.dumps(browser_config()))
         args.extend(["--config", str(config.resolve())])
-    r = run(args, d, 300)
+    if serve_php:
+        # The project's regular CI provisions this origin with Docker. Provide
+        # the same local origin for the independent shared job.
+        with sp.Popen(
+            ["php", "-S", "127.0.0.1:8088", "-t", "public"], cwd=d, env=env,
+            stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL,
+        ) as server:
+            try:
+                ready = False
+                for _ in range(40):
+                    if server.poll() is not None:
+                        break
+                    try:
+                        with urllib.request.urlopen("http://127.0.0.1:8088/", timeout=1) as response:
+                            if response.status == 200 and server.poll() is None:
+                                ready = True
+                                break
+                    except OSError:
+                        pass
+                    time.sleep(0.25)
+                if not ready:
+                    return record("Playwright", "Failed", "PHP test server unavailable.", d / "public/index.php")
+                r = run(args, d, 300)
+            finally:
+                if server.poll() is None:
+                    server.terminate()
+                    try:
+                        server.wait(timeout=5)
+                    except sp.TimeoutExpired:
+                        server.kill()
+    else:
+        r = run(args, d, 300)
     browser_result(r, d / ("e2e" if (d / "e2e").is_dir() else "tests/e2e"))
 
 
@@ -1174,7 +1209,7 @@ def node(p, d, action):
     if action == "vitest":
         unit("Vitest", [cli + "vitest", "run", "--reporter=junit", "--outputFile"], d, manifest)
     if action == "playwright":
-        playwright(d, p["calculator"])
+        playwright(d, p["calculator"], p.get("serve_php", False))
     if action != "build":
         return
     expected = seed_next_build(d)
@@ -1414,6 +1449,7 @@ def perform(key, cfg):
         with (state / "plan.json").open("x") as out:
             json.dump(cfg, out)
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+            print("php_version=" + cfg["php_version"], file=out)
             print("stages=" + json.dumps(cfg["stages"]), file=out)
         print(
             f"  {len(cfg['projects'])} components · {len(cfg['stages']) + 1} selected stages including the report"

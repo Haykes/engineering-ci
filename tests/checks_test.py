@@ -329,6 +329,25 @@ def check_next_keys():
     print("OK · ephemeral Next.js test keys, exact matches, substituted values and client leaks")
 
 
+def check_composer_policy():
+    project = Path("plugins")
+    project.mkdir()
+    (project / "composer.lock").write_text("{}")
+    for plugins, accepted in ((False, True), (True, False), ({"symfony/flex": True}, True),
+                              ({"third/party": False}, True), ({"third/party": True}, False)):
+        (project / "composer.json").write_text(json.dumps({"config": {"allow-plugins": plugins}}))
+        with patch.object(c, "phase", return_value=True) as phase:
+            c.php({}, project, "composer", "")
+            if not accepted:
+                expect(["Failed"])
+                phase.assert_not_called()
+                continue
+            install = phase.call_args_list[1].args[3]
+            assert ("--no-plugins" in install) == (plugins is False)
+            assert "--no-scripts" in install
+    print("OK · Composer opt-out and plugin allowlist")
+
+
 with tempfile.TemporaryDirectory() as work:
     c.ROOT = c.temp = Path(work)
     os.chdir(work)
@@ -340,3 +359,4 @@ with tempfile.TemporaryDirectory() as work:
     check_docker()
     check_eslint()
     check_next_keys()
+    check_composer_policy()
