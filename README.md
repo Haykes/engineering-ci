@@ -10,7 +10,7 @@ A reusable GitHub Actions workflow for pull requests. The calling repository own
 4. Open a pull request against the project's default branch. Confirm the selected stages and the full-history scan in the run logs. Review any existing deployment workflows before enabling new events.
 5. Upgrade or roll back through a PR changing the pinned SHA. Central changes take effect only after a project updates its pin.
 
-The example contains a placeholder. Generate the caller before installing it. A public workflow can be called by private repositories when their Actions settings permit it. The caller does not share secrets with this workflow.
+The example contains a placeholder. Generate the caller before installing it. This workflow is for public repositories only. Both the caller and the shared job check repository visibility before requesting a runner. Private repositories and events without a public visibility value are skipped. The caller sends no secrets.
 
 ## When checks run
 
@@ -37,7 +37,7 @@ Review uncommon layouts, nested package workspaces and unsupported test framewor
 
 The shared job checks out its scripts at the revision of the called workflow. Project and policy use separate directories. Both checkouts disable stored credentials. The caller and reusable workflow request only read access to repository contents. No inherited secrets, deployment environment, self-hosted runner or privileged event is required.
 
-Application tests and builds execute project code on the disposable runner. They share that runner with other steps. Review workflow changes before merging, especially permissions, external actions, plugin lists and dependency updates. Keep deployment credentials and production network access outside this job. Private repository usage remains subject to the caller's Actions plan.
+Application tests and builds execute project code on the disposable runner. They share that runner with other steps. Review workflow changes before merging, especially permissions, external actions, plugin lists and dependency updates. Keep deployment credentials and production network access outside this job. Use only the standard Ubuntu runner. Do not add hosted jobs for private repositories, larger runners, artifact uploads or cache storage. These workflow checks cannot limit account billing for other workflows.
 
 Run the offline regression tests from the repository root with Python 3.10 or later.
 
