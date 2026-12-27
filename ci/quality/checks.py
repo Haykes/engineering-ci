@@ -1,14 +1,17 @@
 """Quality and security checks for an ephemeral GitHub-hosted runner."""
 
+import base64
 import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess as sp
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.request
 from collections import Counter
 from pathlib import Path
@@ -195,7 +198,75 @@ def reviewed_exercise_key(item):
     )
 
 
-def leaks(folder=None):
+def seed_next_build(directory):
+    """Use disposable test keys only for fresh Next 15.5 builds on hosted CI."""
+    cache = directory / ".next" / "cache"
+    if cache.parent.exists() or cache.parent.is_symlink() or env.get("NEXT_SERVER_ACTIONS_ENCRYPTION_KEY"):
+        return {}
+    package = plan.load_manifest(directory / "package.json")
+    if package.get("scripts", {}).get("build") != "next build":
+        return {}
+    next_package = directory / "node_modules/next/package.json"
+    if not next_package.is_file() or not re.fullmatch(
+        r"15\.5\.\d+", plan.load_manifest(next_package)["version"]
+    ):
+        return {}
+    cache.mkdir(parents=True, mode=0o700)
+    expiry = int(time.time() * 1000) + 3600000
+    preview = {
+        "previewModeId": secrets.token_hex(16),
+        "previewModeSigningKey": secrets.token_hex(32),
+        "previewModeEncryptionKey": secrets.token_hex(32),
+    }
+    server = {
+        "encryption.key": base64.b64encode(secrets.token_bytes(32)).decode("ascii"),
+        "encryption.expire_at": expiry,
+    }
+    config = {".previewinfo": {**preview, "expireAt": expiry}, ".rscinfo": server}
+    for name, value in config.items():
+        with (cache / name).open("x") as stream:
+            json.dump(value, stream, separators=(",", ":"))
+    return {
+        "cache/.previewinfo": preview,
+        "cache/.rscinfo": {"encryption.key": server["encryption.key"]},
+        "prerender-manifest.json": preview,
+    }
+
+
+def test_key_match(item, directory, expected):
+    """Match the exact key/value at the scanner's byte offsets. Never trust a filename alone."""
+    if not expected or item.get("RuleID") != "generic-api-key" or item["StartLine"] != item["EndLine"]:
+        return False
+    path = Path(item["File"])
+    if (
+        not path.is_relative_to(directory)
+        or path.is_symlink()
+        or not path.resolve().is_relative_to(directory.resolve())
+    ):
+        return False
+    fields = expected.get(path.relative_to(directory).as_posix())
+    if not fields or path.stat().st_size > 4_000_000:
+        return False
+    lines = path.read_bytes().splitlines()
+    line = item["StartLine"]
+    if not 1 <= line <= len(lines) or item["StartColumn"] < 1:
+        return False
+    raw = lines[line - 1]
+    for field, value in fields.items():
+        for space in ("", " "):
+            token = f'"{field}":{space}"{value}"'.encode()
+            start = raw.find(token)
+            # Gitleaks 8.30.1 counts the delimiter differently on indented JSON.
+            if (
+                start >= 0
+                and item["StartColumn"] in (start + 2, start + 3)
+                and item["EndColumn"] in (start + len(token), start + len(token) + 1)
+            ):
+                return True
+    return False
+
+
+def leaks(folder=None, expected=None):
     scan = "Gitleaks" if folder is None else "Gitleaks build"
     report = temp / "leaks.json"
     cfg = temp / "gitleaks.toml"
@@ -244,6 +315,15 @@ def leaks(folder=None):
     report.unlink()
     if not isinstance(items, list) or bool(items) != (result.returncode == 42):
         raise ValueError("report")
+    if folder is not None and expected:
+        remaining = [entry for entry in items if not test_key_match(entry, folder, expected)]
+        if len(remaining) != len(items):
+            record(
+                scan,
+                "Advisory",
+                f"{len(items) - len(remaining)} exact CI-generated Next.js key matches. Server-only test build.",
+            )
+        items = remaining
     if opts == "--all":
         for index, item in enumerate(items):
             if reviewed_exercise_key(item):
@@ -536,6 +616,14 @@ def execute(name, cmd, cwd, path, fix, timeout=180):
     code = re.search(r"\bTS[0-9]{4}\b", log)
     if code:
         fix = code.group() + " · " + fix
+    if name == "Doctrine":
+        for file, line in re.findall(r"\b(src/[\w/]+\.php)(?: on line |:)(\d+)", log):
+            target = cwd / file
+            if target.is_file() and target.resolve().is_relative_to(ROOT):
+                return record(
+                    name, "Failed", "Check the entity signature against the locked dependencies.", target, line
+                )
+        return record(name, "Failed", fix + f" (exit code {p.returncode}).", path)
     line = re.search(r"(?:on line |at line |line |\.js:)(\d+)", log)
     return record(name, "Failed", fix + f" (exit code {p.returncode}).", path, line[1] if line else 1)
 
@@ -996,7 +1084,10 @@ def node(p, d, action):
         unit("Vitest", [cli + "vitest", "run", "--reporter=junit", "--outputFile"], d, manifest)
     if action == "playwright":
         playwright(d, p["calculator"])
-    if action == "build" and execute(
+    if action != "build":
+        return
+    expected = seed_next_build(d)
+    if execute(
         "Build", ["npm", "run", "build"], d, manifest, "Reproduce the build with the locked dependencies.", 420
     ):
         outputs = [d / f for f in ("dist", "build", ".next", "out") if (d / f).is_dir()]
@@ -1005,7 +1096,7 @@ def node(p, d, action):
         for folder in outputs:
             if folder.is_symlink() or not folder.resolve().is_relative_to(ROOT):
                 raise ValueError("build directory")
-            phase("Build scan", leaks, folder)
+            phase("Build scan", leaks, folder, expected if folder.name == ".next" else None)
             for item in folder.rglob("*"):
                 if item.name.startswith(".env") or item.suffix in (".pem", ".sql", ".bak", ".key"):
                     record("Build", "Failed", "Remove sensitive files from the distribution.", item)

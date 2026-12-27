@@ -39,6 +39,8 @@ The shared job checks out its scripts at the revision of the called workflow. Pr
 
 Application tests and builds execute project code on the disposable runner. They share that runner with other steps. Review workflow changes before merging, especially permissions, external actions, plugin lists and dependency updates. Keep deployment credentials and production network access outside this job. Use only the standard Ubuntu runner. Do not add hosted jobs for private repositories, larger runners, artifact uploads or cache storage. These workflow checks cannot limit account billing for other workflows.
 
+For fresh Next.js 15.5 builds, CI seeds the preview and server action caches with random test keys. Gitleaks still scans every output. Only exact matches against the current job's values at the reported server metadata positions are advisory. Other values, client bundles, tracked files and pre-existing caches retain their usual checks. Never deploy this test output.
+
 Run the offline regression tests from the repository root with Python 3.10 or later.
 
 ```sh

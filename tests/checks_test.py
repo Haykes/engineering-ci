@@ -257,6 +257,43 @@ def check_eslint():
     print("OK · ESLint legacy JSX, flat config, error priority, output filtering and missing files")
 
 
+def check_next_keys():
+    project = Path("next-site")
+    package = project / "node_modules/next"
+    package.mkdir(parents=True)
+    (project / "package.json").write_text(json.dumps({"scripts": {"build": "next build"}}))
+    (package / "package.json").write_text(json.dumps({"version": "15.5.31"}))
+    folder = project / ".next"
+    expected = c.seed_next_build(project)
+    assert expected and c.seed_next_build(project) == {}
+    preview = expected["prerender-manifest.json"]
+    manifest = folder / "prerender-manifest.json"
+    manifest.write_text(json.dumps({"preview": preview}, indent=2))
+    for name, line, left, right in (
+        ("cache/.rscinfo", 1, 3, 64),
+        ("cache/.previewinfo", 1, 54, 142),
+        ("cache/.previewinfo", 1, 145, 236),
+        ("prerender-manifest.json", 4, 7, 96),
+        ("prerender-manifest.json", 5, 7, 99),
+    ):
+        entry = dict(
+            RuleID="generic-api-key",
+            File=str(folder / name),
+            StartLine=line,
+            EndLine=line,
+            StartColumn=left,
+            EndColumn=right,
+        )
+        assert c.test_key_match(entry, folder, expected), name
+        assert not c.test_key_match(entry, folder, {})
+        assert not c.test_key_match(entry | {"RuleID": "github-pat"}, folder, expected)
+        assert not c.test_key_match(entry | {"StartColumn": 1000}, folder, expected)
+        assert not c.test_key_match(entry | {"File": str(folder / "static" / name)}, folder, expected)
+    manifest.write_text(manifest.read_text().replace(preview["previewModeEncryptionKey"], "0" * 64))
+    assert not c.test_key_match(entry, folder, expected)
+    print("OK · ephemeral Next.js test keys, exact matches, substituted values and client leaks")
+
+
 with tempfile.TemporaryDirectory() as work:
     c.ROOT = c.temp = Path(work)
     os.chdir(work)
@@ -267,3 +304,4 @@ with tempfile.TemporaryDirectory() as work:
     check_browser()
     check_docker()
     check_eslint()
+    check_next_keys()
