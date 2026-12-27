@@ -226,6 +226,37 @@ def check_docker():
     print("OK · root context, Dockerfile-specific precedence, comments, exceptions, external context")
 
 
+def check_eslint():
+    project = Path("client")
+    (project / "src").mkdir(parents=True)
+    (project / ".eslintrc.cjs").touch()
+    source = project / "src/App.jsx"
+    source.touch()
+    c.files = [source, Path("other/src/index.ts"), project / "node_modules/sample.js"]
+
+    def report(messages):
+        return [{"filePath": str(source.resolve()), "messages": messages}]
+
+    with patch.object(c, "run", return_value=result(0, report([]))) as runner:
+        c.eslint(project)
+        assert runner.call_args.args[0][-2:] == ["--ext", ".jsx"]
+        expect(["OK"])
+    (project / "eslint.config.mjs").touch()
+    warning = {"severity": 1, "line": 3, "ruleId": "no-unused-vars", "message": "untrusted"}
+    error = {"severity": 2, "line": 4, "ruleId": "no-undef"}
+    with patch.object(c, "run", return_value=result(1, report([warning] * 55 + [error]))) as runner:
+        c.eslint(project)
+        assert "--ext" not in runner.call_args.args[0]
+        assert c.rows[0][1:3] == ("Failed", "client/src/App.jsx L4")
+        assert "untrusted" not in str(c.rows)
+        c.rows.clear()
+    for code, data in [(0, []), (1, report([])), (0, report([error]))]:
+        with patch.object(c, "run", return_value=result(code, data)):
+            c.phase("ESLint", c.eslint, project)
+            expect(["Infrastructure"])
+    print("OK · ESLint legacy JSX, flat config, error priority, output filtering and missing files")
+
+
 with tempfile.TemporaryDirectory() as work:
     c.ROOT = c.temp = Path(work)
     os.chdir(work)
@@ -235,3 +266,4 @@ with tempfile.TemporaryDirectory() as work:
     check_unit()
     check_browser()
     check_docker()
+    check_eslint()
