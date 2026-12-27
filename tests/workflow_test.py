@@ -89,6 +89,16 @@ with tempfile.TemporaryDirectory() as work:
     assert len(selected["stages"]) == 21
     assert selected["projects"][0]["reference"].startswith("79a0dd7b")
     assert selected["projects"][1]["calculator"]
+    assert selected["php_version"] == "8.2"
+    assert not selected["projects"][1]["serve_php"]
+    for version, expected in (("8.4.0", "8.4"), ("8.4", "8.4"), ("8.4\nbad=1", "8.2")):
+        Path("composer.json").write_text(json.dumps({"config": {"platform": {"php": version}}}))
+        configured = plan.detect(paths | {Path("public/index.php"), Path("phpstan.neon.dist")},
+                                 "Haykes/Argentia", "a" * 40)
+        assert configured["php_version"] == expected
+        assert configured["projects"][1]["serve_php"]
+        assert configured["projects"][0]["stan"]
+    Path("composer.json").write_text(json.dumps(manifests["composer.json"]))
     simple = plan.detect({Path("README.md")}, "example/other", "a" * 40)
     assert not simple["projects"] and simple["stages"] == [*plan.CORE, "duplicates"]
     Path("app").mkdir()
@@ -164,7 +174,9 @@ with tempfile.TemporaryDirectory() as work:
         assert result.returncode == code, (stage, result.returncode, result.stdout, result.stderr)
 
     run("inventory", 0)
-    active = json.loads((root / "outputs").read_text().split("=", 1)[1])
+    outputs = dict(line.split("=", 1) for line in (root / "outputs").read_text().splitlines())
+    assert outputs["php_version"] == "8.2"
+    active = json.loads(outputs["stages"])
     assert active == [*plan.CORE, "web", "duplicates"]
     run("security", 0)
     run("quality", 0)
