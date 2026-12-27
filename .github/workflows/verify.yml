@@ -1,0 +1,34 @@
+name: Verify shared CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Policy regression tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test detection, gates and reporting
+        run: |
+          python3 -IB tests/checks_test.py
+          python3 -IB tests/workflow_test.py
+  integration:
+    name: Reusable workflow smoke test
+    needs: tests
+    uses: ./.github/workflows/quality.yml
+    permissions:
+      contents: read

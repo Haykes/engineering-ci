@@ -1,0 +1,183 @@
+"""Offline regression tests with synthetic repositories and no external dependencies."""
+
+import json
+import os
+import re
+import subprocess as sp
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci/quality"))
+import checks
+import plan
+
+ROOT = Path(__file__).resolve().parents[1]
+workflow = (ROOT / ".github/workflows/quality.yml").read_text()
+caller = (ROOT / "examples/quality.yml").read_text()
+for source in (workflow, caller):
+    assert "contents: read" in source
+    assert not re.search(
+        r"secrets:|secrets\.|pull_request_target|write-all|: write|self-hosted|\bdeploy\b", source
+    )
+assert "workflow_call:" in workflow and "workflow_dispatch:" in caller
+assert workflow.count("persist-credentials: false") == 2
+assert "workflow_repository" in workflow and "workflow_sha" in workflow
+assert "working-directory: project" in workflow and "path: policy" in workflow
+assert "fetch-depth: 0" in workflow and "package-manager-cache: false" in workflow
+for ref in re.findall(r"uses: ([^\s]+)", workflow):
+    assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", ref), ref
+steps = re.findall(r"checks\.py ([a-z]+)", workflow)
+assert steps == [
+    *plan.CORE,
+    "docker",
+    "php",
+    "js",
+    "shell",
+    "html",
+    *checks.ADVISORY,
+    *plan.PHP,
+    *plan.NODE,
+    "flutter",
+    "summary",
+]
+for block in workflow.split("      - name: ")[1:]:
+    found = re.search(r"checks\.py ([a-z]+)", block)
+    if found:
+        stage = found[1]
+        assert ("continue-on-error: true" in block) == (stage in checks.ADVISORY)
+        if stage not in ("inventory", "summary"):
+            assert f'"{stage}"' in block
+print("OK · read-only permissions, pinned actions, checkout isolation and ordered stages")
+
+with tempfile.TemporaryDirectory() as work:
+    os.chdir(work)
+    manifests = {
+        "composer.json": {"require-dev": {"phpstan/phpstan": "*", "friendsofphp/php-cs-fixer": "*"}},
+        "package.json": {"devDependencies": {"@playwright/test": "*"}},
+    }
+    paths = {
+        Path(p)
+        for p in (
+            "src/Test.php",
+            "tests/A/UnitTest.php",
+            "bin/console",
+            "symfony.lock",
+            "tests/e2e/test.js",
+            "script.sh",
+            "docker/php/Dockerfile",
+            *manifests,
+        )
+    }
+    for path in paths:
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text(json.dumps(manifests.get(str(path), {})))
+    selected = plan.detect(paths, plan.PILOT, "a" * 40)
+    assert selected["stages"] == [
+        s for s in steps if s not in {"html", "eslint", "tsc", "vitest", "build", "flutter", "summary"}
+    ]
+    assert len(selected["stages"]) == 21
+    assert selected["projects"][0]["reference"].startswith("79a0dd7b")
+    assert selected["projects"][1]["calculator"]
+    simple = plan.detect({Path("README.md")}, "example/other", "a" * 40)
+    assert not simple["projects"] and simple["stages"] == [*plan.CORE, "duplicates"]
+    Path("app").mkdir()
+    Path("app/package.json").write_text(
+        json.dumps(
+            {
+                "devDependencies": {"eslint": "*", "vitest": "*", "typescript": "*"},
+                "scripts": {"lint": "ignored", "build": "ignored"},
+            }
+        )
+    )
+    paths.update(
+        Path(p)
+        for p in [
+            "app/package.json",
+            "app/tsconfig.json",
+            "pubspec.yaml",
+            "index.html",
+            "vendor/ignored/package.json",
+        ]
+    )
+    multi = plan.detect(paths, "example/other", "a" * 40)
+    assert len(multi["projects"]) == 4 and multi["stages"] == steps[:-1]
+    assert all("known_phpstan" not in p and not p.get("calculator") for p in multi["projects"])
+    print("OK · 22 pilot stages, no inherited exceptions, multi-component detection and minimal project")
+
+with tempfile.TemporaryDirectory() as work:
+    root = Path(work)
+    project = root / "project"
+    project.mkdir()
+    os.chdir(project)
+    for cmd in (
+        ["init", "-b", "fixture"],
+        ["config", "user.name", "Test"],
+        ["config", "user.email", "ci@example.invalid"],
+    ):
+        sp.run(["git", *cmd], check=True, capture_output=True)
+    (project / "README.md").write_text("Example")
+    (project / "ci").mkdir()
+    (project / "ci/quality.json").write_text('{"stages":["summary"]}')
+    (project / "plan.py").write_text('raise RuntimeError("untrusted module")')
+    sp.run(["git", "add", "."], check=True)
+    sp.run(["git", "commit", "-qm", "fixture"], check=True)
+    env = dict(
+        os.environ,
+        GITHUB_REPOSITORY="example/sample",
+        GITHUB_OUTPUT=str(root / "outputs"),
+        RUNNER_TEMP=work,
+        BASE_SHA="0" * 40,
+        GITHUB_STEP_SUMMARY=str(root / "report.md"),
+        JOB_STATUS="success",
+    )
+
+    def run(stage, code):
+        result = sp.run(
+            [sys.executable, "-IB", str(ROOT / "ci/quality/checks.py"), stage],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == code, (stage, result.returncode, result.stdout, result.stderr)
+
+    run("inventory", 0)
+    active = json.loads((root / "outputs").read_text().split("=", 1)[1])
+    assert active == simple["stages"]
+    run("security", 0)
+    run("quality", 0)
+    run("summary", 1)
+    state = root / "quality-results"
+    for stage in ("actions", "secrets"):
+        (state / (stage + ".json")).write_text(json.dumps([[stage, "OK", "—", "Synthetic result."]]))
+    run("summary", 0)
+    assert "advisory report incomplete" in (root / "report.md").read_text()
+    (state / "secrets.json").write_text(json.dumps([["Gitleaks", "Failed", "—", "Synthetic failure."]]))
+    run("summary", 1)
+    (state / "secrets.json").write_text(json.dumps([["Gitleaks", "OK", "—", "::error::unsafe"]]))
+    run("summary", 1)
+    print("OK · source isolation, required results, advisory gaps and invalid reports")
+
+for branch, revision, valid in (
+    ("develop", "a" * 40, True),
+    ("master", "b" * 40, True),
+    ("main", "c" * 40, True),
+    ("main", "0" * 40, False),
+    ("main", "latest", False),
+    ("main\n  push:", "a" * 40, False),
+    ("**", "b" * 40, False),
+):
+    generated = sp.run(
+        [sys.executable, "-IB", str(ROOT / "tools/render_caller.py"), revision, branch],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert (generated.returncode == 0) == valid
+    if valid:
+        assert f"branches: ['{branch}']" in generated.stdout and f"@{revision}" in generated.stdout
+        assert "REPLACE_WITH" not in generated.stdout
+    else:
+        assert not generated.stdout
+print("OK · default branches, immutable pins and invalid caller input")

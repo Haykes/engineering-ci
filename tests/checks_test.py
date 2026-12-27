@@ -1,0 +1,237 @@
+"""Offline regression checks for the pilot. Only synthetic data in temporary folders."""
+
+import importlib.util
+import json
+import os
+import subprocess as sp
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+source = Path(__file__).resolve().parents[1] / "ci/quality/checks.py"
+spec = importlib.util.spec_from_file_location("checks", source)
+c = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(c)
+
+
+def result(code, data):
+    return sp.CompletedProcess([], code, json.dumps(data), "")
+
+
+def expect(status):
+    assert [r[1] for r in c.rows] == status, c.rows
+    c.rows.clear()
+
+
+def check_exercise_key():
+    repo = "Haykes/Calculator-test"
+    added = "27dc2d820d72cc6c7ce4600fffa2bd24bf1979e7"
+    removed = "757ccd1a6fc664a4ad11ad3f5b9ef376a1db3c57"
+    finding = dict(
+        Commit=added,
+        File=".env.dev",
+        RuleID="generic-api-key",
+        StartLine=3,
+        EndLine=3,
+        Fingerprint=f"{added}:.env.dev:generic-api-key:3",
+    )
+
+    def scan(
+        items, statuses, repository=repo, ancestor=True, base="", folder=None, code=42, event="pull_request"
+    ):
+        def fake(cmd, **kwargs):
+            if cmd[0] == "git":
+                if cmd[1:4] == ["merge-base", "--is-ancestor", removed]:
+                    assert cmd[4:] == ["HEAD"]
+                    return result(int(not ancestor), {})
+                return result(0, {})
+            assert "--redact=100" in cmd and "--ignore-gitleaks-allow" in cmd
+            Path(cmd[cmd.index("--report-path") + 1]).write_text(json.dumps(items))
+            return result(code, {})
+
+        with (
+            patch.dict(os.environ, GITHUB_REPOSITORY=repository, BASE_SHA=base, GITHUB_EVENT_NAME=event),
+            patch.object(c, "run", side_effect=fake),
+            patch.object(c, "binary", return_value="fixture"),
+        ):
+            assert c.phase("Gitleaks", c.leaks, folder) == (not any(s in c.BAD for s in statuses))
+        expect(statuses)
+
+    scan([finding], ["Warning", "OK"])
+    scan([finding], ["Failed"], repository="example/other")
+    scan([finding], ["Failed"], ancestor=False)
+    scan([finding], ["Failed"], base="a" * 40)
+    scan([finding], ["Warning", "OK"], base="a" * 40, event="workflow_dispatch")
+    scan([finding], ["Failed"], folder=Path("build"))
+    scan([finding, finding], ["Warning", "Failed"])
+    for field, value in (
+        ("Commit", "b" * 40),
+        ("File", "sub/.env.dev"),
+        ("RuleID", "other"),
+        ("StartLine", 2),
+        ("EndLine", 4),
+        ("Fingerprint", None),
+    ):
+        scan([dict(finding, **{field: value})], ["Failed"])
+    scan([dict(finding, Commit="c" * 40)] * 51 + [finding], ["Warning"] + ["Failed"] * 50)
+    scan([finding], ["Infrastructure"], code=0)
+    scan([], ["Infrastructure"])
+    scan([], ["OK"], code=0)
+    print(
+        "OK · Gitleaks review, scope, ancestry, mismatched fields, duplicates, mixed results and invalid reports"
+    )
+
+
+def check_coverage():
+    report = Path("clover.xml")
+    c.files = [Path("src/A.php"), Path("src/B.php"), Path("tests/A.php")]
+
+    def metrics(covered, lines):
+        return f'<metrics coveredstatements="{covered}" statements="{lines}"/>'
+
+    first = '<file name="src/A.php">' + metrics(3, 5) + "</file>"
+    second = '<file name="src/B.php">' + metrics(4, 5) + "</file>"
+
+    def write(files, stats):
+        report.write_text(
+            "<coverage><project><package>" + files + "</package>" + stats + "</project></coverage>"
+        )
+        c.coverage(report, Path("."))
+
+    c.coverage(report, Path("."))
+    expect(["Incomplete"])
+    write(first + second, metrics(7, 10))
+    assert "70.0%" in c.rows[0][3]
+    expect(["Advisory"])
+    for files, totals in (
+        (first, metrics(3, 5)),
+        (first + first, metrics(6, 10)),
+        (first + second, metrics(8, 10)),
+        (first + second, metrics(11, 10)),
+    ):
+        write(files, totals)
+        expect(["Incomplete"])
+    print("OK · Clover totals, missing files, duplicate files, inconsistent coverage")
+
+
+def check_phpstan():
+    path = Path("src/A.php")
+    path.parent.mkdir()
+    original = "a\nb\nc\nd\ne\n"
+    path.write_text(original)
+    c.git("init", "-b", "synthetic")
+    c.git("add", "src/A.php")
+    c.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture")
+    head = c.git("rev-parse", "HEAD").strip()
+    c.previous({"base": head})
+    c.rows.clear()
+    project = {"known_phpstan": [{"path": str(path), "line": 3, "rules": ["return.type"]}]}
+
+    def check(text, line, rules, statuses):
+        path.write_text(text)
+        known = c.known_diagnostics(project, head)
+        data = {"files": {str(path): {"messages": [{"line": line, "identifier": rule} for rule in rules]}}}
+        with patch.object(c, "run", return_value=result(1, data)):
+            c.static("PHPStan", [], Path("."), known)
+        expect(statuses)
+
+    check(original, 3, ["return.type", "new.rule"], ["Warning", "Failed"])
+    check("extra\n" + original, 4, ["return.type"], ["Warning"])
+    check(original, 3, ["return.type", "return.type"], ["Warning", "Failed"])
+    check(original.replace("c", "changed"), 3, ["return.type"], ["Failed"])
+    check(original + original, 3, ["return.type"], ["Failed"])
+    check(original, 4, ["return.type"], ["Failed"])
+    print("OK · PHPStan known issue, shifted line, changed context, ambiguous match, new rule and duplicates")
+
+
+def check_unit():
+    fixtures = [
+        ('<testsuite tests="1"><testcase/></testsuite>', 0, "OK"),
+        ('<testsuite tests="0"/>', 0, "Failed"),
+        ('<testsuite tests="1"><testcase><skipped/></testcase></testsuite>', 0, "Failed"),
+        ('<testsuite tests="2"><testcase/></testsuite>', 0, "Infrastructure"),
+        ('<testsuite tests="1" failures="1"><testcase/></testsuite>', 0, "Infrastructure"),
+        ('<testsuite tests="1"><testcase/></testsuite>', 1, "Failed"),
+        ('<testsuite tests="1"><testcase><failure/></testcase></testsuite>', 0, "Failed"),
+    ]
+    for xml, code, status in fixtures:
+
+        def fake(cmd, *args, xml=xml, code=code):
+            Path(cmd[-1]).write_text(xml)
+            return result(code, {})
+
+        with patch.object(c, "run", side_effect=fake):
+            c.unit("PHPUnit", [], Path("."), Path("unit.xml"))
+        assert c.rows[-1][1] == status
+        c.rows.clear()
+    print("OK · JUnit empty, skipped, partial, inconsistent totals, failing runner and failed assertion")
+
+
+def check_browser():
+    for values, code, error, status in [
+        ((8, 0, 0, 0), 0, False, "OK"),
+        ((0, 0, 0, 0), 0, False, "Failed"),
+        ((8, 0, 0, 0), 0, True, "Failed"),
+        ((8, 0, 0, 0), 1, False, "Failed"),
+        ((7, 1, 0, 0), 0, False, "Failed"),
+        ((7, 0, 1, 0), 0, False, "Warning"),
+        ((6, 0, 0, 2), 0, False, "Warning"),
+        ((0, 0, 8, 0), 0, False, "Failed"),
+    ]:
+        stats = dict(zip(["expected", "unexpected", "skipped", "flaky"], values, strict=True))
+        proc = result(code, {"stats": stats, "errors": ["private"] if error else []})
+        c.browser_result(proc, Path("tests"))
+        assert "private" not in str(c.rows)
+        expect([status])
+    print("OK · Playwright empty, skipped, flaky, setup errors, nonzero exit and unexpected outcomes")
+
+
+def check_docker():
+    issue = {"code": "DL3001", "line": 2, "level": "warning"}
+    data = [issue] * 30 + [dict(issue, level="error")]
+    with (
+        patch.object(c, "run", return_value=result(1, data)),
+        patch.object(c, "binary", return_value="fixture"),
+    ):
+        c.docker(Path("Dockerfile"))
+    assert c.rows[0][1] == "Failed"
+    c.rows.clear()
+    c.perform("docker", {"docker": ["compose.override.yml"]})
+    expect(["Failed"])
+    print("OK · Hadolint errors after 30 warnings and orphaned Compose overrides")
+    dockerfile = Path("docker/php/Dockerfile")
+    dockerfile.parent.mkdir(parents=True)
+    dockerfile.write_text("FROM php\nCOPY ./ /app/\n")
+    root = Path(".dockerignore")
+    root.write_text(".git\n.env\n.env.*\n")
+    specific = dockerfile.with_name("Dockerfile.dockerignore")
+    build = {"context": "./", "dockerfile": "./docker/php/Dockerfile"}
+    compose = {"services": {"app": {"build": build}}}
+    Path("compose.override.yml").touch()
+    with patch.object(c, "run", return_value=result(0, compose)):
+        c.docker(Path("compose.yml"))
+        assert c.rows[-1][2] == ".dockerignore L1"
+        expect(["OK", "OK", "OK"])
+    for content in ("# .git\n# .env*\n", ".git\n.env\n", ".git\n.env.*\n.env\n!.env.prod\n"):
+        specific.write_text(content)
+        c.review_context(build, Path("."))
+        assert c.rows[0][2] == "docker/php/Dockerfile L2"
+        expect(["Warning"])
+    specific.write_text("/.git/\n.env*\n")
+    root.write_text("# missing rules")
+    c.review_context(build, Path("."))
+    expect(["OK"])
+    c.review_context({"context": "../unsafe"}, Path("."))
+    expect(["Warning"])
+    print("OK · root context, Dockerfile-specific precedence, comments, exceptions, external context")
+
+
+with tempfile.TemporaryDirectory() as work:
+    c.ROOT = c.temp = Path(work)
+    os.chdir(work)
+    check_exercise_key()
+    check_phpstan()
+    check_coverage()
+    check_unit()
+    check_browser()
+    check_docker()

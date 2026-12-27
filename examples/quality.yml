@@ -1,0 +1,22 @@
+name: CI · Quality & Security
+run-name: Quality & Security · ${{ github.event_name }} · ${{ github.event.repository.name }}
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+  push:
+    branches: [develop]
+  workflow_dispatch:
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: CI
+    uses: Haykes/engineering-ci/.github/workflows/quality.yml@REPLACE_WITH_REVIEWED_COMMIT_SHA
