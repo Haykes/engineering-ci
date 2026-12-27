@@ -1,0 +1,187 @@
+name: Quality & Security
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Quality & Security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: project
+    steps:
+      - name: Check out source and history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: project
+          fetch-depth: 0
+          persist-credentials: false
+
+      # actionlint 1.7.12 predates the workflow identity fields in the job context.
+      - name: Verify the shared workflow identity
+        env:
+          POLICY_REPO: ${{ fromJSON(toJSON(job)).workflow_repository }}
+          POLICY_SHA: ${{ fromJSON(toJSON(job)).workflow_sha }}
+        run: |
+          [[ "$POLICY_REPO" =~ ^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$ ]]
+          [[ "$POLICY_SHA" =~ ^[0-9a-f]{40}$ ]]
+          printf 'Shared workflow · %s @ %.12s\n' "$POLICY_REPO" "$POLICY_SHA"
+
+      - name: Check out the exact workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ fromJSON(toJSON(job)).workflow_repository }}
+          ref: ${{ fromJSON(toJSON(job)).workflow_sha }}
+          path: policy
+          sparse-checkout: ci/quality
+          persist-credentials: false
+
+      - name: 01 · Inspect source revision
+        id: inventory
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: python3 -IB ../policy/ci/quality/checks.py inventory
+
+      - name: Set up PHP 8.2 and Composer
+        if: ${{ contains(steps.inventory.outputs.stages, '"php"') || contains(steps.inventory.outputs.stages, '"composer"') }}
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a
+        with:
+          php-version: '8.2'
+          extensions: ctype, dom, fileinfo, intl, mbstring, pdo_mysql, pdo_pgsql, pdo_sqlite, simplexml, tokenizer, xml, xmlwriter, zip
+          tools: composer:v2
+          coverage: pcov
+
+      - name: Set up Node.js 24
+        if: ${{ !cancelled() && (contains(steps.inventory.outputs.stages, '"npm"') || contains(steps.inventory.outputs.stages, '"js"')) }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Set up Flutter
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"flutter"') }}
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
+        with:
+          channel: stable
+          flutter-version: '3.41.5'
+          cache: false
+
+      - name: 02 · Gitleaks — Secret scanning
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"secrets"') }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: python3 -IB ../policy/ci/quality/checks.py secrets
+
+      - name: 03 · Sensitive files and permissions
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"security"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py security
+
+      - name: 04 · Actionlint — Workflow validation
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"actions"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py actions
+
+      - name: 05 · Source file size
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"quality"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py quality
+
+      - name: 06 · Dockerfile and Compose checks
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"docker"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py docker
+
+      - name: 07 · PHP syntax
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"php"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py php
+
+      - name: 08 · JavaScript syntax
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"js"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py js
+
+      - name: 09 · ShellCheck — Shell scripts
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"shell"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py shell
+
+      - name: 10 · HTML assets
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"html"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py html
+
+      - name: 11 · PhpCodeArcheology — PHP maintainability (advisory)
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"maintainability"') }}
+        continue-on-error: true
+        run: python3 -IB ../policy/ci/quality/checks.py maintainability
+
+      - name: 12 · Biome — Web code quality (advisory)
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"web"') }}
+        continue-on-error: true
+        run: python3 -IB ../policy/ci/quality/checks.py web
+
+      - name: 13 · jscpd — Duplication and complexity by language (advisory)
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"duplicates"') }}
+        continue-on-error: true
+        run: python3 -IB ../policy/ci/quality/checks.py duplicates
+
+      - name: 14 · OSV — PHP dependencies
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"osvphp"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py osvphp
+
+      - name: 15 · Composer — Install and verify
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"composer"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py composer
+
+      - name: 16 · Symfony — Configuration and Doctrine
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"symfony"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py symfony
+
+      - name: 17 · PHPUnit — Tests and PHP line coverage
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"phpunit"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py phpunit
+
+      - name: 18 · PHPStan — Static analysis
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"stan"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py stan
+
+      - name: 19 · PHP CS Fixer — Formatting
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"style"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py style
+
+      - name: 20 · OSV — Node dependencies
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"osvnode"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py osvnode
+
+      - name: 21 · npm — Install locked packages
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"npm"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py npm
+
+      - name: 22 · ESLint — Code quality
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"eslint"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py eslint
+
+      - name: 23 · TypeScript — Type checking
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"tsc"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py tsc
+
+      - name: 24 · Vitest — Unit tests
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"vitest"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py vitest
+
+      - name: 25 · Playwright — Browser tests
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"playwright"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py playwright
+
+      - name: 26 · Build and scan distribution files
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"build"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py build
+
+      - name: 27 · Flutter — Dependencies, analysis, tests and web
+        if: ${{ !cancelled() && contains(steps.inventory.outputs.stages, '"flutter"') }}
+        run: python3 -IB ../policy/ci/quality/checks.py flutter
+
+      - name: 28 · Publish quality report
+        if: ${{ !cancelled() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: python3 -IB ../policy/ci/quality/checks.py summary
