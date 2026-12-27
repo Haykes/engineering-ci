@@ -19,7 +19,7 @@ The example contains a placeholder. Generate the caller before installing it. Th
 - Request checks on a merge group.
 - Choose **Actions → CI · Quality & Security → Run workflow** once the caller is on the default branch.
 
-Gitleaks checks the available Git history on installation, manual runs and invalid comparison ranges. Normal updates use the incoming range. A failed scan or malformed report blocks the job. The one reviewed exercise finding applies only to its original repository and fingerprint after the removal commit. The same match in a new commit fails.
+Gitleaks checks the available Git history on installation, manual runs and invalid comparison ranges. Normal updates use the incoming range. A failed scan or malformed report blocks the job. Each reviewed exercise finding stays visible as a warning only during full-history scans, for its exact repository, commit, file, line, rule and fingerprint after the removal commit. Duplicate findings, new commits and build output remain blocking. A historical review does not revoke a key.
 
 ## Coverage
 

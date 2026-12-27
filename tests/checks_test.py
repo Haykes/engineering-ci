@@ -27,6 +27,7 @@ def check_exercise_key():
     repo = "Haykes/Calculator-test"
     added = "27dc2d820d72cc6c7ce4600fffa2bd24bf1979e7"
     removed = "757ccd1a6fc664a4ad11ad3f5b9ef376a1db3c57"
+    assert c.EXERCISE_REMOVALS[repo, added, ".env.dev", 3] == removed
     finding = dict(
         Commit=added,
         File=".env.dev",
@@ -41,7 +42,7 @@ def check_exercise_key():
     ):
         def fake(cmd, **kwargs):
             if cmd[0] == "git":
-                if cmd[1:4] == ["merge-base", "--is-ancestor", removed]:
+                if cmd[1:3] == ["merge-base", "--is-ancestor"] and cmd[3] in c.EXERCISE_REMOVALS.values():
                     assert cmd[4:] == ["HEAD"]
                     return result(int(not ancestor), {})
                 return result(0, {})
@@ -64,6 +65,31 @@ def check_exercise_key():
     scan([finding], ["Warning", "OK"], base="a" * 40, event="workflow_dispatch")
     scan([finding], ["Failed"], folder=Path("build"))
     scan([finding, finding], ["Warning", "Failed"])
+    assert len(c.EXERCISE_REMOVALS) == 7
+    push = []
+    for (owner, sha, path, number), removal in c.EXERCISE_REMOVALS.items():
+        assert len(sha) == len(removal) == 40 and sha != removal
+        item = dict(
+            finding,
+            Commit=sha,
+            File=path,
+            StartLine=number,
+            EndLine=number,
+            Fingerprint=f"{sha}:{path}:generic-api-key:{number}",
+        )
+        scan([item], ["Warning", "OK"], repository=owner)
+        scan([item], ["Failed"], repository=owner, ancestor=False)
+        scan([item], ["Failed"], repository="other/project")
+        scan([item], ["Failed"], repository=owner, folder=Path("build"))
+        scan([item], ["Failed"], repository=owner, base="a" * 40)
+        new_commit = "e" * 40
+        repeated = dict(item, Commit=new_commit, Fingerprint=f"{new_commit}:{path}:generic-api-key:{number}")
+        scan([repeated], ["Failed"], repository=owner)
+        if owner == "Haykes/PWA_handball":
+            push.append(item)
+    assert len(push) == 4
+    scan(push, ["Warning"] * 4 + ["OK"], repository="Haykes/PWA_handball")
+    scan(push + [push[0]], ["Warning"] * 4 + ["Failed"], repository="Haykes/PWA_handball")
     for field, value in (
         ("Commit", "b" * 40),
         ("File", "sub/.env.dev"),
