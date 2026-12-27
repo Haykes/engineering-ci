@@ -81,7 +81,14 @@ env.update(
 
 def safe_path(raw):
     path = str(raw).removeprefix(str(ROOT) + "/")
-    if len(path) > 180 or not re.fullmatch(r"[\w .()/@+-]+", path) or ".." in Path(path).parts:
+    # Next.js uses literal brackets for dynamic routes. These paths are passed
+    # as data, never interpolated into shell commands or expanded as globs.
+    if (
+        len(path) > 180
+        or not re.fullmatch(r"[\w .()/@+\[\]-]+", path)
+        or Path(path).is_absolute()
+        or ".." in Path(path).parts
+    ):
         return ""
     return path
 
@@ -908,6 +915,55 @@ def browser_result(proc, source):
     return record("Playwright", status, message, source)
 
 
+def eslint(d):
+    root = "src" if (d / "src").is_dir() else "."
+    args = ["node_modules/.bin/eslint", root, "--format", "json"]
+    # Legacy ESLint scans .js by default. Flat configs own their file patterns.
+    legacy = any(
+        (d / name).is_file()
+        for name in (
+            ".eslintrc",
+            ".eslintrc.json",
+            ".eslintrc.js",
+            ".eslintrc.cjs",
+            ".eslintrc.yml",
+            ".eslintrc.yaml",
+        )
+    )
+    if legacy and not any(d.glob("eslint.config.*")):
+        extensions = {
+            p.suffix for p in files if p.is_relative_to(d / root) and not plan.IGNORE.intersection(p.parts)
+        }
+        selected = sorted(extensions & {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"})
+        if selected:
+            args.extend(["--ext", ",".join(selected)])
+    result = run(args, d)
+    if result.returncode not in (0, 1):
+        return record("ESLint", "Failed", "Check ESLint configuration and file patterns.", d / "package.json")
+    data = json.loads(result.stdout)
+    if not isinstance(data, list) or not data:
+        raise ValueError("ESLint file inventory")
+    issues = []
+    for entry in data:
+        path = (d / entry["filePath"]).resolve().relative_to(ROOT)
+        for item in entry["messages"]:
+            level = item["severity"]
+            if level not in (1, 2):
+                raise ValueError("ESLint severity")
+            rule = item.get("ruleId") or "parser"
+            if not re.fullmatch(r"[a-zA-Z0-9_@/.-]{1,90}", rule):
+                rule = "lint"
+            issues.append((level, path, item.get("line", 1), rule))
+    if bool(result.returncode) != any(level == 2 for level, *_ in issues):
+        raise ValueError("ESLint result")
+    for level, path, line, rule in sorted(issues, key=lambda row: -row[0])[:50]:
+        record("ESLint", "Failed" if level == 2 else "Warning", f"Review the {rule} diagnostic.", path, line)
+    if not issues:
+        record("ESLint", "OK", f"{len(data)} files checked.")
+    if len(issues) > 50:
+        record("ESLint", "Warning", f"{len(issues)} findings. Showing 50 with errors first.")
+
+
 def node(p, d, action):
     lock = d / "package-lock.json"
     if not lock.is_file():
@@ -927,13 +983,7 @@ def node(p, d, action):
     cli = "node_modules/.bin/"
     manifest = d / "package.json"
     if action == "eslint":
-        execute(
-            "ESLint",
-            [cli + "eslint", "src" if (d / "src").exists() else "."],
-            d,
-            manifest,
-            "Review the ESLint rules and source files.",
-        )
+        eslint(d)
     if action == "tsc":
         execute(
             "TypeScript",

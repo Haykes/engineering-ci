@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci/quality"))
+import advisory
 import checks
 import plan
 
@@ -129,8 +130,20 @@ with tempfile.TemporaryDirectory() as work:
     (project / "ci").mkdir()
     (project / "ci/quality.json").write_text('{"stages":["summary"]}')
     (project / "plan.py").write_text('raise RuntimeError("untrusted module")')
+    route = Path("app/posts/[id].tsx")
+    route.parent.mkdir(parents=True)
+    route.write_text("export const id = 1;")
+    assert checks.safe_path("app/[[...slug]]/page.tsx") == "app/[[...slug]]/page.tsx"
+    for rejected in ("../outside.tsx", "dir/../x", "/etc/passwd", "src/a,other", "x::notice", "x\ny", "src/*"):
+        assert not checks.safe_path(rejected)
     sp.run(["git", "add", "."], check=True)
     sp.run(["git", "commit", "-qm", "fixture"], check=True)
+    checks.ROOT = project
+    for check in ("web", "duplicates"):
+        files = advisory.snapshot(checks, "HEAD", check, root / check)
+        assert str(route) in files
+        assert (root / check / route).read_bytes() == route.read_bytes()
+    print("OK · literal Next.js dynamic routes, traversal and workflow command guards")
     env = dict(
         os.environ,
         GITHUB_REPOSITORY="example/sample",
@@ -152,7 +165,7 @@ with tempfile.TemporaryDirectory() as work:
 
     run("inventory", 0)
     active = json.loads((root / "outputs").read_text().split("=", 1)[1])
-    assert active == simple["stages"]
+    assert active == [*plan.CORE, "web", "duplicates"]
     run("security", 0)
     run("quality", 0)
     run("summary", 1)
